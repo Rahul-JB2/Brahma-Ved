@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import secrets
 import socket
 import threading
 from dataclasses import dataclass, field
@@ -358,6 +360,21 @@ class BrahmaGateway:
     def _build_app(self) -> FastAPI:
         app = FastAPI(docs_url=None, redoc_url=None)
 
+        @app.middleware("http")
+        async def protect_gateway_admin_api(request: Request, call_next):
+            # Keep health/mobile onboarding public; all management APIs require a bearer token.
+            if request.url.path.startswith("/gateway/"):
+                expected = os.environ.get("BRAHMA_GATEWAY_ADMIN_TOKEN", "").strip()
+                supplied = request.headers.get("authorization", "")
+                provided = supplied[7:].strip() if supplied.lower().startswith("bearer ") else ""
+                if not expected or not provided or not secrets.compare_digest(provided, expected):
+                    return JSONResponse(
+                        {"ok": False, "error": "Gateway admin authentication required."},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            return await call_next(request)
+
         @app.get("/", response_class=HTMLResponse)
         @app.get("/mobile", response_class=HTMLResponse)
         async def mobile_companion():
@@ -452,7 +469,25 @@ class BrahmaGateway:
                         await websocket.send_json(build_message(ProtocolTypes.PONG, {"status": "ok"}, request_id=request_id))
                         continue
 
+                    # Legacy HELLO performed automatic pairing based only on a claimed platform.
+                    # Require secret authentication or a short-lived pairing token instead.
                     if msg_type == ProtocolTypes.HELLO:
+                        await websocket.send_json(build_message(
+                            ProtocolTypes.ERROR,
+                            {"error": "Unauthenticated HELLO is disabled. Use AUTHENTICATE or PAIR_REQUEST."},
+                            request_id=request_id,
+                        ))
+                        continue
+
+                    if not device_id and msg_type not in (ProtocolTypes.AUTHENTICATE, ProtocolTypes.PAIR_REQUEST):
+                        await websocket.send_json(build_message(
+                            ProtocolTypes.ERROR,
+                            {"error": "Authenticate or complete pairing before sending device messages."},
+                            request_id=request_id,
+                        ))
+                        continue
+
+                    if False:
                         dev_name = str(payload.get("name") or payload.get("device_name") or "Xiaomi Mi 11X Pro")
                         plat = str(payload.get("platform") or "android")
                         caps = list(payload.get("capabilities") or [])
