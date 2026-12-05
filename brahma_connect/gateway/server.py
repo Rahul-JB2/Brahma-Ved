@@ -504,10 +504,12 @@ class BrahmaGateway:
             max_message_bytes = max(1024, min(max_message_bytes, 1048576))
 
             with self._websocket_connection_lock:
-                if self._active_websocket_connections >= max_connections:
-                    await websocket.close(code=1013, reason="Gateway connection limit reached.")
-                    return
-                self._active_websocket_connections += 1
+                over_connection_limit = self._active_websocket_connections >= max_connections
+                if not over_connection_limit:
+                    self._active_websocket_connections += 1
+            if over_connection_limit:
+                await websocket.close(code=1013, reason="Gateway connection limit reached.")
+                return
 
             accepted = False
             device_id = ""
