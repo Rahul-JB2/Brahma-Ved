@@ -27,3 +27,20 @@ The gateway may be explicitly enabled for local development by setting enabled t
 ## Important
 
 This phase is a risk-reduction change, not a complete security certification or penetration test. Existing user configuration files can override these defaults; review config/brahma_connect.json on machines where the gateway was previously enabled.
+
+
+## Project Ultron hardening — Phase 2
+
+The following high-impact actions are now opt-in by default:
+
+- Generated skill test code is not executed by the current subprocess runner unless
+  `BRAHMA_ALLOW_UNSANDBOXED_SKILL_TESTS=1` is explicitly set for trusted local development.
+  The runner is a child process with a timeout, **not** an OS-enforced sandbox.
+- Missing Python packages are not installed automatically unless
+  `BRAHMA_ALLOW_SKILL_DEPENDENCY_INSTALL=1` is explicitly set after reviewing dependencies.
+- Auto-heal may synthesize and validate a proposed patch, but it will not write source files
+  unless `BRAHMA_ALLOW_AUTOMATIC_PATCHES=1` is explicitly set.
+
+These switches are compatibility/safety gates, not a substitute for a proper sandbox,
+package allowlist, dependency pinning and hash verification, code review, or signed patch
+workflow. Do not enable them for untrusted generated code.
