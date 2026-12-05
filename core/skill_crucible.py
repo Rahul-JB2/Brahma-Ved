@@ -159,6 +159,12 @@ class SkillCrucible:
         if not dependencies:
             return True, "No external dependencies required."
 
+        if os.environ.get("BRAHMA_ALLOW_SKILL_DEPENDENCY_INSTALL") != "1":
+            return False, (
+                "Dependency installation is disabled by default. Review the requested "
+                "packages, then set BRAHMA_ALLOW_SKILL_DEPENDENCY_INSTALL=1 to opt in."
+            )
+
         py_exe = _get_python_executable()
         installed_any = []
 
@@ -213,6 +219,14 @@ class SkillCrucible:
         Executes test cases in an isolated child process to verify runtime correctness.
         Returns: (passed: bool, message: str, telemetry: dict)
         """
+        if os.environ.get("BRAHMA_ALLOW_UNSANDBOXED_SKILL_TESTS") != "1":
+            return False, (
+                "Generated skill execution is blocked: this subprocess is not an OS-enforced "
+                "sandbox. Configure a real OS/container sandbox before enabling execution, "
+                "or explicitly opt in for trusted local development with "
+                "BRAHMA_ALLOW_UNSANDBOXED_SKILL_TESTS=1."
+            ), {"blocked": True, "sandboxed": False}
+
         py_exe = _get_python_executable()
 
         # Build runner harness
