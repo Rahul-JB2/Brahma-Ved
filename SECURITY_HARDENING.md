@@ -66,3 +66,16 @@ workflow. Do not enable them for untrusted generated code.
 - Do not share pairing codes. They are short-lived and single-use, but gateway-side failed attempts are limited to five per source IP per rolling 60-second window.
 - Browser credentials are held in tab-scoped `sessionStorage`; they are not persisted across new tab sessions. This reduces long-term exposure but does not protect against malicious same-origin scripts while the tab is open.
 - The gateway still does not validate WebSocket Origin headers or enforce TLS/WSS itself. Use only on trusted local networks until those protections are implemented.
+
+
+## WebSocket transport hardening — Phase 6
+
+The gateway now applies baseline WebSocket transport limits:
+
+- Browser connections with an Origin header are accepted only when the origin matches the request's same origin or is listed in `BRAHMA_GATEWAY_ALLOWED_WS_ORIGINS` (comma-separated exact origins, such as `https://companion.example`).
+- Native clients that omit the browser Origin header remain supported. This is not client authentication; device-secret authentication or pairing is still required before device messages.
+- Incoming text messages are limited to 64 KiB by default. Configure `BRAHMA_GATEWAY_MAX_WS_MESSAGE_BYTES` to a value from 1 KiB through 1 MiB.
+- Concurrent WebSocket connections are limited to 32 by default. Configure `BRAHMA_GATEWAY_MAX_WS_CONNECTIONS` from 1 through 256.
+- Invalid origins are closed with policy code 1008, oversized messages with 1009, and connections over capacity with 1013.
+
+These are per-process limits, not distributed controls. Reverse proxies should also enforce request/header/body limits and connection throttling. Origin validation is a browser CSWSH mitigation, not a substitute for authentication, TLS/WSS, or network access controls. Do not expose the gateway publicly until TLS/WSS, token lifecycle controls, OS-enforced skill isolation, and a full security review are complete.

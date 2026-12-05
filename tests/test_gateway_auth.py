@@ -1,4 +1,6 @@
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+import pytest
 
 from brahma_connect.gateway.server import BrahmaGateway, BrahmaGatewayConfig
 
@@ -123,3 +125,82 @@ def test_pairing_code_attempts_are_rate_limited_per_ip(tmp_path):
 
     assert limited["type"] == "error"
     assert "Too many invalid pairing attempts" in limited["payload"]["error"]
+
+
+
+def test_websocket_rejects_untrusted_browser_origin(tmp_path):
+    client = TestClient(_gateway(tmp_path).app)
+
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect(
+            "/ws",
+            headers={"origin": "https://attacker.example"},
+        ):
+            pass
+
+    assert exc.value.code == 1008
+
+
+def test_websocket_accepts_same_origin_browser_client(tmp_path):
+    client = TestClient(_gateway(tmp_path).app)
+
+    with client.websocket_connect(
+        "/ws",
+        headers={"origin": "http://testserver"},
+    ) as websocket:
+        websocket.send_json({
+            "type": "ping",
+            "request_id": "same-origin-ping",
+            "timestamp": "2026-12-05T00:00:00Z",
+            "payload": {},
+        })
+        assert websocket.receive_json()["type"] == "pong"
+
+
+def test_websocket_message_size_is_limited(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRAHMA_GATEWAY_MAX_WS_MESSAGE_BYTES", "1024")
+    client = TestClient(_gateway(tmp_path).app)
+
+    with client.websocket_connect("/ws") as websocket:
+        websocket.send_json({
+            "type": "ping",
+            "request_id": "oversized-message",
+            "timestamp": "2026-12-05T00:00:00Z",
+            "payload": {"data": "x" * 2048},
+        })
+        with pytest.raises(WebSocketDisconnect) as exc:
+            websocket.receive_json()
+
+    assert exc.value.code == 1009
+
+
+def test_websocket_connection_limit_is_enforced(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRAHMA_GATEWAY_MAX_WS_CONNECTIONS", "1")
+    client = TestClient(_gateway(tmp_path).app)
+
+    with client.websocket_connect("/ws"):
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/ws"):
+                pass
+
+    assert exc.value.code == 1013
+
+
+def test_websocket_explicit_origin_allowlist(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "BRAHMA_GATEWAY_ALLOWED_WS_ORIGINS",
+        "https://companion.example",
+    )
+    client = TestClient(_gateway(tmp_path).app)
+
+    with client.websocket_connect(
+        "/ws",
+        headers={"origin": "https://companion.example"},
+    ) as websocket:
+        websocket.send_json({
+            "type": "ping",
+            "request_id": "allowlisted-origin-ping",
+            "timestamp": "2026-12-05T00:00:00Z",
+            "payload": {},
+        })
+        assert websocket.receive_json()["type"] == "pong"

@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -114,6 +115,8 @@ class BrahmaGateway:
         self._pending_requests: dict[str, dict[str, Any]] = {}
         self._pairing_failures: dict[str, list[float]] = {}
         self._pairing_attempt_lock = threading.Lock()
+        self._active_websocket_connections = 0
+        self._websocket_connection_lock = threading.Lock()
         self.on_chat_message = None
         self.app = self._build_app()
 
@@ -467,12 +470,63 @@ class BrahmaGateway:
 
         @app.websocket("/ws")
         async def ws_endpoint(websocket: WebSocket):
-            await websocket.accept()
-            state = await self.hub.attach(websocket)
+            # Browser WebSocket handshakes always carry Origin. Native clients may omit it.
+            origin = str(websocket.headers.get("origin") or "").strip()
+            host_header = str(websocket.headers.get("host") or "").strip()
+            request_scheme = str(websocket.url.scheme or "http").lower()
+            request_scheme = {"ws": "http", "wss": "https"}.get(request_scheme, request_scheme)
+            allowed_origins = {
+                item.strip().rstrip("/").lower()
+                for item in os.environ.get("BRAHMA_GATEWAY_ALLOWED_WS_ORIGINS", "").split(",")
+                if item.strip()
+            }
+            same_origin = bool(origin and host_header and origin.rstrip("/").lower() == f"{request_scheme}://{host_header}".lower())
+            parsed_origin = urlsplit(origin) if origin else None
+            valid_origin = not origin or (
+                parsed_origin is not None
+                and parsed_origin.scheme in {"http", "https"}
+                and bool(parsed_origin.netloc)
+                and (same_origin or origin.rstrip("/").lower() in allowed_origins)
+            )
+            if not valid_origin:
+                await websocket.close(code=1008, reason="WebSocket origin is not allowed.")
+                return
+
+            try:
+                max_connections = int(os.environ.get("BRAHMA_GATEWAY_MAX_WS_CONNECTIONS", "32"))
+            except (TypeError, ValueError):
+                max_connections = 32
+            max_connections = max(1, min(max_connections, 256))
+            try:
+                max_message_bytes = int(os.environ.get("BRAHMA_GATEWAY_MAX_WS_MESSAGE_BYTES", "65536"))
+            except (TypeError, ValueError):
+                max_message_bytes = 65536
+            max_message_bytes = max(1024, min(max_message_bytes, 1048576))
+
+            with self._websocket_connection_lock:
+                over_connection_limit = self._active_websocket_connections >= max_connections
+                if not over_connection_limit:
+                    self._active_websocket_connections += 1
+            if over_connection_limit:
+                await websocket.close(code=1013, reason="Gateway connection limit reached.")
+                return
+
+            accepted = False
             device_id = ""
             try:
+                await websocket.accept()
+                accepted = True
+                await self.hub.attach(websocket)
                 while True:
-                    incoming = await websocket.receive_json()
+                    raw_message = await websocket.receive_text()
+                    if len(raw_message.encode("utf-8")) > max_message_bytes:
+                        await websocket.close(code=1009, reason="WebSocket message exceeds the configured limit.")
+                        break
+                    try:
+                        incoming = json.loads(raw_message)
+                    except json.JSONDecodeError:
+                        await websocket.send_json(build_message(ProtocolTypes.ERROR, {"error": "Message must contain valid JSON."}))
+                        continue
                     valid, error = validate_message(incoming)
                     if not valid:
                         await websocket.send_json(build_message(ProtocolTypes.ERROR, {"error": error}))
@@ -559,10 +613,13 @@ class BrahmaGateway:
             except WebSocketDisconnect:
                 pass
             finally:
-                detached = await self.hub.unregister(websocket)
-                if detached:
-                    self.device_manager.mark_offline(detached)
-                    self._append_log("DEVICE_DISCONNECTED", device_id=detached)
+                if accepted:
+                    detached = await self.hub.unregister(websocket)
+                    if detached:
+                        self.device_manager.mark_offline(detached)
+                        self._append_log("DEVICE_DISCONNECTED", device_id=detached)
+                with self._websocket_connection_lock:
+                    self._active_websocket_connections = max(0, self._active_websocket_connections - 1)
 
         return app
 
@@ -595,6 +652,13 @@ class BrahmaGateway:
             advertised = self.discovery.start(host=self.config.host, port=self.config.port, properties={"service": "brahma", "version": "1"})
         self._append_log("GATEWAY_STARTING", host=self.config.host, port=self.config.port, advertised=advertised)
         try:
+            try:
+                websocket_protocol_max_size = int(
+                    os.environ.get("BRAHMA_GATEWAY_MAX_WS_MESSAGE_BYTES", "65536")
+                )
+            except (TypeError, ValueError):
+                websocket_protocol_max_size = 65536
+            websocket_protocol_max_size = max(1024, min(websocket_protocol_max_size, 1048576))
             cfg = uvicorn.Config(
                 self.app,
                 host=self.config.host,
@@ -602,6 +666,8 @@ class BrahmaGateway:
                 log_level="warning",
                 log_config=None,
                 access_log=False,
+                ws_max_size=websocket_protocol_max_size,
+                ws_max_queue=16,
             )
             self._server = uvicorn.Server(cfg)
             self._server.install_signal_handlers = lambda: None
