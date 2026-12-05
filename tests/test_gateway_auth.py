@@ -59,3 +59,40 @@ def test_websocket_legacy_hello_cannot_auto_pair(tmp_path):
 
     assert response["type"] == "error"
     assert "Unauthenticated HELLO is disabled" in response["payload"]["error"]
+
+
+def test_pairing_offer_is_single_use(tmp_path):
+    gateway = _gateway(tmp_path)
+    offer = gateway.create_pairing_offer()
+    client = TestClient(gateway.app)
+
+    with client.websocket_connect("/ws") as websocket:
+        websocket.send_json({
+            "type": "pair_request",
+            "request_id": "first-pair",
+            "timestamp": "2026-12-05T00:00:00Z",
+            "payload": {
+                "pairing_code": offer["pairing_code"],
+                "device_name": "Browser Companion",
+                "platform": "mobile",
+            },
+        })
+        first = websocket.receive_json()
+        assert first["type"] == "pair_approved"
+        assert first["payload"]["success"] is True
+
+        websocket.send_json({
+            "type": "pair_request",
+            "request_id": "replay-pair",
+            "timestamp": "2026-12-05T00:00:01Z",
+            "payload": {
+                "pairing_code": offer["pairing_code"],
+                "device_name": "Attacker Replay",
+                "platform": "mobile",
+            },
+        })
+        second = websocket.receive_json()
+        assert second["type"] == "error"
+        assert second["payload"]["success"] is False
+
+    assert len(gateway.device_manager.list_devices()) == 1
