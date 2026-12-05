@@ -1,0 +1,29 @@
+# Security Hardening — Phase 1
+
+## Scope
+
+This change applies a safe default to Brahma Connect. The gateway is disabled unless explicitly enabled in local configuration, binds to loopback by default, and does not advertise itself through mDNS by default.
+
+## Why
+
+The current gateway exposes management routes for device listing, pairing, revocation, logs, pending requests, and remote command execution without an API authentication dependency. Its previous default bind address (0.0.0.0) made those routes reachable on every network interface. Pairing credentials on the WebSocket do not protect the separate REST management routes.
+
+## Enabling the gateway
+
+Do not enable network-facing gateway access on an untrusted network. The current gateway still lacks a complete authenticated administrator API and built-in TLS. Loopback binding reduces network exposure but is not a substitute for authentication, authorization, or transport encryption.
+
+The gateway may be explicitly enabled for local development by setting enabled to true and retaining host as 127.0.0.1. Do not change the host to 0.0.0.0 until authenticated admin routes, TLS/WSS, origin validation, rate limiting, and authorization tests are implemented.
+
+## Remaining required work
+
+- Add authenticated authorization to every gateway REST route, including pairing and command execution.
+- Authenticate WebSocket upgrade and validate message size, origin, and rate limits.
+- Use TLS/WSS for remote connections and secure certificate lifecycle management.
+- Replace the skill subprocess check with OS-enforced isolation; AST checks and timeouts are not a security sandbox.
+- Move API credentials to OS-backed secret storage.
+- Replace dashboard AES-CBC with authenticated encryption (AES-GCM or ChaCha20-Poly1305) and proper key derivation.
+- Add security tests and run the complete test suite on supported platforms.
+
+## Important
+
+This phase is a risk-reduction change, not a complete security certification or penetration test. Existing user configuration files can override these defaults; review config/brahma_connect.json on machines where the gateway was previously enabled.
