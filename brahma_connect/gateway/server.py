@@ -652,6 +652,13 @@ class BrahmaGateway:
             advertised = self.discovery.start(host=self.config.host, port=self.config.port, properties={"service": "brahma", "version": "1"})
         self._append_log("GATEWAY_STARTING", host=self.config.host, port=self.config.port, advertised=advertised)
         try:
+            try:
+                websocket_protocol_max_size = int(
+                    os.environ.get("BRAHMA_GATEWAY_MAX_WS_MESSAGE_BYTES", "65536")
+                )
+            except (TypeError, ValueError):
+                websocket_protocol_max_size = 65536
+            websocket_protocol_max_size = max(1024, min(websocket_protocol_max_size, 1048576))
             cfg = uvicorn.Config(
                 self.app,
                 host=self.config.host,
@@ -659,6 +666,8 @@ class BrahmaGateway:
                 log_level="warning",
                 log_config=None,
                 access_log=False,
+                ws_max_size=websocket_protocol_max_size,
+                ws_max_queue=16,
             )
             self._server = uvicorn.Server(cfg)
             self._server.install_signal_handlers = lambda: None
