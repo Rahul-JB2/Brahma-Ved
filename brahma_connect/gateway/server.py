@@ -474,6 +474,7 @@ class BrahmaGateway:
             origin = str(websocket.headers.get("origin") or "").strip()
             host_header = str(websocket.headers.get("host") or "").strip()
             request_scheme = str(websocket.url.scheme or "http").lower()
+            request_scheme = {"ws": "http", "wss": "https"}.get(request_scheme, request_scheme)
             allowed_origins = {
                 item.strip().rstrip("/").lower()
                 for item in os.environ.get("BRAHMA_GATEWAY_ALLOWED_WS_ORIGINS", "").split(",")
@@ -508,10 +509,12 @@ class BrahmaGateway:
                     return
                 self._active_websocket_connections += 1
 
-            await websocket.accept()
-            state = await self.hub.attach(websocket)
+            accepted = False
             device_id = ""
             try:
+                await websocket.accept()
+                accepted = True
+                await self.hub.attach(websocket)
                 while True:
                     raw_message = await websocket.receive_text()
                     if len(raw_message.encode("utf-8")) > max_message_bytes:
@@ -608,10 +611,11 @@ class BrahmaGateway:
             except WebSocketDisconnect:
                 pass
             finally:
-                detached = await self.hub.unregister(websocket)
-                if detached:
-                    self.device_manager.mark_offline(detached)
-                    self._append_log("DEVICE_DISCONNECTED", device_id=detached)
+                if accepted:
+                    detached = await self.hub.unregister(websocket)
+                    if detached:
+                        self.device_manager.mark_offline(detached)
+                        self._append_log("DEVICE_DISCONNECTED", device_id=detached)
                 with self._websocket_connection_lock:
                     self._active_websocket_connections = max(0, self._active_websocket_connections - 1)
 
