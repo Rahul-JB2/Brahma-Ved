@@ -507,6 +507,11 @@ class BrahmaGateway:
 
                     if msg_type == ProtocolTypes.PAIR_REQUEST:
                         result = await self._pair_device(payload, websocket)
+                        if result.get("success"):
+                            device_id = str((result.get("device") or {}).get("device_id") or "")
+                            if device_id:
+                                await self.hub.register(websocket, device_id)
+                                self.device_manager.touch(device_id, ip=websocket.client.host if websocket.client else "")
                         await websocket.send_json(build_message(ProtocolTypes.PAIR_APPROVED if result.get("success") else ProtocolTypes.ERROR, result, request_id=request_id))
                         continue
 
