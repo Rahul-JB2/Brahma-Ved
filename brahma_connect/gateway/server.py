@@ -6,6 +6,7 @@ import os
 import secrets
 import socket
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -111,6 +112,8 @@ class BrahmaGateway:
         self._server: uvicorn.Server | None = None
         self._log: list[dict[str, Any]] = []
         self._pending_requests: dict[str, dict[str, Any]] = {}
+        self._pairing_failures: dict[str, list[float]] = {}
+        self._pairing_attempt_lock = threading.Lock()
         self.on_chat_message = None
         self.app = self._build_app()
 
@@ -325,9 +328,19 @@ class BrahmaGateway:
     async def _pair_device(self, payload: dict[str, Any], websocket: WebSocket) -> dict[str, Any]:
         offer_token = str(payload.get("pairing_token") or "").strip()
         offer_code = str(payload.get("pairing_code") or "").strip()
+        ip = websocket.client.host if websocket.client else "unknown"
+        now = time.monotonic()
+        with self._pairing_attempt_lock:
+            attempts = [stamp for stamp in self._pairing_failures.get(ip, []) if now - stamp < 60]
+            if len(attempts) >= 5:
+                return {"success": False, "error": "Too many invalid pairing attempts. Wait one minute before trying again."}
         offer = self.pairing_manager.get_offer(offer_token) if offer_token else self.pairing_manager.get_offer_by_code(offer_code)
         if offer is None:
+            with self._pairing_attempt_lock:
+                self._pairing_failures[ip] = attempts + [now]
             return {"success": False, "error": "Invalid or expired pairing token."}
+        with self._pairing_attempt_lock:
+            self._pairing_failures.pop(ip, None)
         # Consume the short-lived offer before creating a device so it cannot be replayed.
         consumed_offer = self.pairing_manager.approve(offer.pairing_token)
         if consumed_offer is None:
@@ -341,7 +354,6 @@ class BrahmaGateway:
         capabilities = list(payload.get("capabilities") or [])
         permissions = list(payload.get("permissions") or [])
         metadata = dict(payload.get("metadata") or {})
-        ip = websocket.client.host if websocket.client else ""
         record, secret = self.device_manager.create_from_pairing(
             name=device_name,
             platform=platform,
