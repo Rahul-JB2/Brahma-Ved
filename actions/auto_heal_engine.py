@@ -586,6 +586,21 @@ class AutoHealEngine:
                 "message": f"Dry-run passed syntax validation for {target_path.name}.",
             }
 
+        if os.environ.get("BRAHMA_ALLOW_AUTOMATIC_PATCHES") != "1":
+            return {
+                "success": False,
+                "dry_run": True,
+                "target_file": str(target_path),
+                "explanation": explanation,
+                "target_chunk": target_chunk,
+                "replacement_chunk": replacement_chunk,
+                "message": (
+                    "Patch was validated but not applied. Automatic source modification is "
+                    "disabled by default; review the proposed diff and explicitly opt in with "
+                    "BRAHMA_ALLOW_AUTOMATIC_PATCHES=1."
+                ),
+            }
+
         # 9. Create atomic backup & commit patch
         backup_path = SafetySandbox.create_backup(target_path)
         try:
