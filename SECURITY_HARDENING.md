@@ -1,4 +1,4 @@
-# Security Hardening — Phase 1
+# Brahma-Ved Security Hardening
 
 ## Scope
 
@@ -10,9 +10,9 @@ The current gateway exposes management routes for device listing, pairing, revoc
 
 ## Enabling the gateway
 
-Do not enable network-facing gateway access on an untrusted network. The current gateway still lacks a complete authenticated administrator API and built-in TLS. Loopback binding reduces network exposure but is not a substitute for authentication, authorization, or transport encryption.
+Do not enable network-facing gateway access on an untrusted network. The gateway now has baseline bearer-token authentication for management routes, but it still lacks administrator roles, token rotation, rate limiting, and built-in TLS. Loopback binding reduces network exposure but is not a substitute for complete authorization or transport encryption.
 
-The gateway may be explicitly enabled for local development by setting enabled to true and retaining host as 127.0.0.1. Do not change the host to 0.0.0.0 until authenticated admin routes, TLS/WSS, origin validation, rate limiting, and authorization tests are implemented.
+The gateway may be explicitly enabled for local development by setting enabled to true and retaining host as 127.0.0.1. Do not change the host to 0.0.0.0 until TLS/WSS, WebSocket origin validation, rate limiting, token lifecycle controls, and authorization tests are implemented.
 
 ## Gateway authentication — Phase 3
 
