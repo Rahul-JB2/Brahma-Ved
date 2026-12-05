@@ -32,7 +32,8 @@ def test_forged_feature_registers_and_executes(tmp_path):
                 result = SkillForge.forge_skill("smoke test feature", "forge_smoke_test")
 
             assert result["success"] is True, result
-            assert DynamicToolRegistry.execute_sync("forge_smoke_test", {}) == "forge smoke test passed"
+            with patch.dict(os.environ, {"BRAHMA_ALLOW_GENERATED_SKILL_EXECUTION": "1"}):
+                assert DynamicToolRegistry.execute_sync("forge_smoke_test", {}) == "forge smoke test passed"
     finally:
         DynamicToolRegistry._skills = original_skills
         DynamicToolRegistry._initialized = original_initialized
@@ -82,7 +83,8 @@ def test_forge_repairs_skill_when_sandbox_returns_error_dict(tmp_path):
 
             assert mock_repair.called
             assert result["success"] is True, result
-            res = DynamicToolRegistry.execute_sync("repair_smoke_test", {})
+            with patch.dict(os.environ, {"BRAHMA_ALLOW_GENERATED_SKILL_EXECUTION": "1"}):
+                res = DynamicToolRegistry.execute_sync("repair_smoke_test", {})
             assert isinstance(res, dict) and res.get("title") == "Repaired Deliverable"
     finally:
         DynamicToolRegistry._skills = original_skills
@@ -102,3 +104,20 @@ def test_dependency_installation_requires_explicit_opt_in():
         ok, message = SkillCrucible.resolve_dependencies(["some_external_package"])
     assert ok is False
     assert "disabled by default" in message
+
+
+def test_generated_skill_execution_requires_explicit_opt_in():
+    from pathlib import Path
+    from core.dynamic_registry import DynamicSkill
+
+    skill = DynamicSkill(
+        Path("generated_example.py"),
+        {"name": "generated_example", "author": "Project Ultron Autonomous Self-Evolution Engine"},
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        try:
+            skill.execute_sync()
+        except RuntimeError as exc:
+            assert "disabled by default" in str(exc)
+        else:
+            raise AssertionError("Generated skill should be blocked by default")
