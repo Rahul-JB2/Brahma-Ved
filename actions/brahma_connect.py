@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -299,9 +300,19 @@ def connect_execute(parameters: dict[str, Any] | None = None, player=None, speak
             try:
                 import urllib.request
                 req_data = json.dumps({"device": target, "action": action, "parameters": command_parameters}).encode("utf-8")
-                req = urllib.request.Request("http://127.0.0.1:8765/gateway/execute", data=req_data, headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    result = json.loads(resp.read().decode("utf-8"))
+                admin_token = os.environ.get("BRAHMA_GATEWAY_ADMIN_TOKEN", "").strip()
+                if admin_token:
+                    req = urllib.request.Request(
+                        "http://127.0.0.1:8765/gateway/execute",
+                        data=req_data,
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {admin_token}",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        result = json.loads(resp.read().decode("utf-8"))
             except Exception:
                 result = None
 

@@ -128,8 +128,10 @@ class BrahmaWebSocketClient(
     }
 
     private fun sendHello() {
-        send(BrahmaProtocol.hello(buildSnapshot()))
-        AgentStateStore.setStatus("Awaiting approval")
+        // Legacy HELLO auto-pairing is disabled by the gateway. Do not send
+        // device identity or capabilities until the user scans a valid pairing offer.
+        AgentStateStore.setStatus("Pairing required — scan the gateway pairing QR code")
+        AgentStateStore.setError("This device is not paired. Scan a fresh pairing QR code from Brahma Connect on the desktop.")
     }
 
     private fun sendPairRequest() {

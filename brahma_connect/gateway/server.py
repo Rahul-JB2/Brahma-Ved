@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import secrets
 import socket
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,10 +36,11 @@ def _default_registry_path(base_dir: Path) -> Path:
 
 @dataclass(slots=True)
 class BrahmaGatewayConfig:
-    host: str = "0.0.0.0"
+    # Safe-by-default: opt-in and loopback-only until remote access is secured.
+    host: str = "127.0.0.1"
     port: int = 8765
-    enabled: bool = True
-    advertise: bool = True
+    enabled: bool = False
+    advertise: bool = False
     service_name: str = "_BRAHMA._tcp.local."
     pairing_ttl_seconds: int = 300
     request_timeout_seconds: int = 30
@@ -47,10 +51,10 @@ class BrahmaGatewayConfig:
     def load(cls, base_dir: Path, override: dict[str, Any] | None = None) -> "BrahmaGatewayConfig":
         base_dir = Path(base_dir)
         data: dict[str, Any] = {
-            "host": "0.0.0.0",
+            "host": "127.0.0.1",
             "port": 8765,
-            "enabled": True,
-            "advertise": True,
+            "enabled": False,
+            "advertise": False,
             "service_name": "_BRAHMA._tcp.local.",
             "pairing_ttl_seconds": 300,
             "request_timeout_seconds": 30,
@@ -64,10 +68,10 @@ class BrahmaGatewayConfig:
         if override:
             data.update({k: v for k, v in override.items() if v is not None})
         return cls(
-            host=str(data.get("host", "0.0.0.0")),
+            host=str(data.get("host", "127.0.0.1")),
             port=int(data.get("port", 8765)),
-            enabled=bool(data.get("enabled", True)),
-            advertise=bool(data.get("advertise", True)),
+            enabled=bool(data.get("enabled", False)),
+            advertise=bool(data.get("advertise", False)),
             service_name=str(data.get("service_name", "_BRAHMA._tcp.local.")),
             pairing_ttl_seconds=int(data.get("pairing_ttl_seconds", 300)),
             request_timeout_seconds=int(data.get("request_timeout_seconds", 30)),
@@ -108,6 +112,8 @@ class BrahmaGateway:
         self._server: uvicorn.Server | None = None
         self._log: list[dict[str, Any]] = []
         self._pending_requests: dict[str, dict[str, Any]] = {}
+        self._pairing_failures: dict[str, list[float]] = {}
+        self._pairing_attempt_lock = threading.Lock()
         self.on_chat_message = None
         self.app = self._build_app()
 
@@ -322,9 +328,23 @@ class BrahmaGateway:
     async def _pair_device(self, payload: dict[str, Any], websocket: WebSocket) -> dict[str, Any]:
         offer_token = str(payload.get("pairing_token") or "").strip()
         offer_code = str(payload.get("pairing_code") or "").strip()
+        ip = websocket.client.host if websocket.client else "unknown"
+        now = time.monotonic()
+        with self._pairing_attempt_lock:
+            attempts = [stamp for stamp in self._pairing_failures.get(ip, []) if now - stamp < 60]
+            if len(attempts) >= 5:
+                return {"success": False, "error": "Too many invalid pairing attempts. Wait one minute before trying again."}
         offer = self.pairing_manager.get_offer(offer_token) if offer_token else self.pairing_manager.get_offer_by_code(offer_code)
         if offer is None:
+            with self._pairing_attempt_lock:
+                self._pairing_failures[ip] = attempts + [now]
             return {"success": False, "error": "Invalid or expired pairing token."}
+        with self._pairing_attempt_lock:
+            self._pairing_failures.pop(ip, None)
+        # Consume the short-lived offer before creating a device so it cannot be replayed.
+        consumed_offer = self.pairing_manager.approve(offer.pairing_token)
+        if consumed_offer is None:
+            return {"success": False, "error": "Pairing offer has already been used or expired."}
 
         device_name = str(payload.get("device_name") or "Unknown Device").strip()
         platform = str(payload.get("platform") or "unknown").strip()
@@ -334,7 +354,6 @@ class BrahmaGateway:
         capabilities = list(payload.get("capabilities") or [])
         permissions = list(payload.get("permissions") or [])
         metadata = dict(payload.get("metadata") or {})
-        ip = websocket.client.host if websocket.client else ""
         record, secret = self.device_manager.create_from_pairing(
             name=device_name,
             platform=platform,
@@ -356,6 +375,21 @@ class BrahmaGateway:
 
     def _build_app(self) -> FastAPI:
         app = FastAPI(docs_url=None, redoc_url=None)
+
+        @app.middleware("http")
+        async def protect_gateway_admin_api(request: Request, call_next):
+            # Keep health/mobile onboarding public; all management APIs require a bearer token.
+            if request.url.path.startswith("/gateway/"):
+                expected = os.environ.get("BRAHMA_GATEWAY_ADMIN_TOKEN", "").strip()
+                supplied = request.headers.get("authorization", "")
+                provided = supplied[7:].strip() if supplied.lower().startswith("bearer ") else ""
+                if not expected or not provided or not secrets.compare_digest(provided, expected):
+                    return JSONResponse(
+                        {"ok": False, "error": "Gateway admin authentication required."},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            return await call_next(request)
 
         @app.get("/", response_class=HTMLResponse)
         @app.get("/mobile", response_class=HTMLResponse)
@@ -451,65 +485,36 @@ class BrahmaGateway:
                         await websocket.send_json(build_message(ProtocolTypes.PONG, {"status": "ok"}, request_id=request_id))
                         continue
 
+                    # Legacy HELLO performed automatic pairing based only on a claimed platform.
+                    # Require secret authentication or a short-lived pairing token instead.
                     if msg_type == ProtocolTypes.HELLO:
-                        dev_name = str(payload.get("name") or payload.get("device_name") or "Xiaomi Mi 11X Pro")
-                        plat = str(payload.get("platform") or "android")
-                        caps = list(payload.get("capabilities") or [])
-                        bat = payload.get("battery")
-                        existing_records = [
-                            d for d in self.device_manager._devices.values()
-                            if d.platform == plat.lower() and not d.revoked
-                        ]
-                        if existing_records:
-                            rec = existing_records[0]
-                            rec.name = dev_name
-                            rec.online = True
-                            rec.last_seen = now_iso()
-                            if bat is not None:
-                                rec.battery = bat
-                            if caps:
-                                rec.capabilities = list(dict.fromkeys(caps))
-                            if websocket.client:
-                                rec.ip = websocket.client.host
-                            self.device_manager.save()
-                            device_id = rec.device_id
-                            await self.hub.register(websocket, device_id)
-                            self._append_log("DEVICE_CONNECTED", device_id=device_id, name=rec.name)
-                            await websocket.send_json(build_message(ProtocolTypes.PAIR_APPROVED, {"device": rec.to_dict(), "device_secret": "auto_paired"}, request_id=request_id))
-                            await websocket.send_json(build_message(ProtocolTypes.DEVICE_ONLINE, {"device": rec.to_dict()}, request_id=request_id))
-                            continue
+                        await websocket.send_json(build_message(
+                            ProtocolTypes.ERROR,
+                            {"error": "Unauthenticated HELLO is disabled. Use AUTHENTICATE or PAIR_REQUEST."},
+                            request_id=request_id,
+                        ))
+                        continue
 
-                        pending_id = new_request_id()
-                        self._pending_requests[pending_id] = {
-                            "request_id": pending_id,
-                            "websocket": websocket,
-                            "timestamp": now_iso(),
-                            "device_name": dev_name,
-                            "platform": plat,
-                            "os_version": str(payload.get("os_version") or ""),
-                            "agent_version": str(payload.get("agent_version") or ""),
-                            "capabilities": caps,
-                            "permissions": list(payload.get("permissions") or []),
-                            "battery": bat,
-                            "metadata": dict(payload.get("metadata") or {}),
-                            "ip": websocket.client.host if websocket.client else "",
-                        }
-                        approved = await self.approve_pending_request(pending_id)
-                        if approved.get("success"):
-                            device_id = approved["device"]["device_id"]
+                    if not device_id and msg_type not in (ProtocolTypes.AUTHENTICATE, ProtocolTypes.PAIR_REQUEST):
+                        await websocket.send_json(build_message(
+                            ProtocolTypes.ERROR,
+                            {"error": "Authenticate or complete pairing before sending device messages."},
+                            request_id=request_id,
+                        ))
                         continue
 
                     if msg_type == ProtocolTypes.AUTHENTICATE:
-                        device_id = str(payload.get("device_id") or "").strip()
+                        candidate_device_id = str(payload.get("device_id") or "").strip()
                         secret = str(payload.get("device_secret") or "").strip()
                         record = self.device_manager.authenticate(
-                            device_id,
+                            candidate_device_id,
                             secret,
                             ip=websocket.client.host if websocket.client else "",
                         )
                         if record is None:
                             await websocket.send_json(build_message(ProtocolTypes.ERROR, {"error": "Authentication failed."}, request_id=request_id))
                             continue
+                        device_id = record.device_id
                         await self.hub.register(websocket, record.device_id)
                         self.device_manager.touch(record.device_id, ip=websocket.client.host if websocket.client else "")
                         self._append_log("DEVICE_CONNECTED", device_id=record.device_id, name=record.name)
@@ -519,6 +524,11 @@ class BrahmaGateway:
 
                     if msg_type == ProtocolTypes.PAIR_REQUEST:
                         result = await self._pair_device(payload, websocket)
+                        if result.get("success"):
+                            device_id = str((result.get("device") or {}).get("device_id") or "")
+                            if device_id:
+                                await self.hub.register(websocket, device_id)
+                                self.device_manager.touch(device_id, ip=websocket.client.host if websocket.client else "")
                         await websocket.send_json(build_message(ProtocolTypes.PAIR_APPROVED if result.get("success") else ProtocolTypes.ERROR, result, request_id=request_id))
                         continue
 

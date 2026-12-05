@@ -39,6 +39,7 @@ class DynamicSkill:
         self.skill_dir = skill_path if skill_path.is_dir() else skill_path.parent
         self.manifest = manifest
         self.module = module
+        self.generated: bool = manifest.get("author") == "Project Ultron Autonomous Self-Evolution Engine"
         self.name: str = manifest.get("name", skill_path.stem)
         self.description: str = manifest.get("description", "")
         self.parameters: Dict[str, Any] = manifest.get("parameters", {"type": "OBJECT", "properties": {}})
@@ -73,6 +74,11 @@ class DynamicSkill:
 
     def execute_sync(self, **kwargs) -> Any:
         """Executes the skill synchronously (safe for worker threads)."""
+        if self.generated and os.environ.get("BRAHMA_ALLOW_GENERATED_SKILL_EXECUTION") != "1":
+            raise RuntimeError(
+                "Generated skill execution is disabled by default. Review the skill and "
+                "explicitly opt in with BRAHMA_ALLOW_GENERATED_SKILL_EXECUTION=1."
+            )
         module = self._load_module()
         if not hasattr(module, "execute"):
             raise AttributeError(f"Feature '{self.name}' has no 'execute' function.")
@@ -84,6 +90,11 @@ class DynamicSkill:
 
     async def execute_async(self, **kwargs) -> Any:
         """Executes the skill asynchronously without thread-pool registration conflicts."""
+        if self.generated and os.environ.get("BRAHMA_ALLOW_GENERATED_SKILL_EXECUTION") != "1":
+            raise RuntimeError(
+                "Generated skill execution is disabled by default. Review the skill and "
+                "explicitly opt in with BRAHMA_ALLOW_GENERATED_SKILL_EXECUTION=1."
+            )
         module = self._load_module()
         if not hasattr(module, "execute"):
             raise AttributeError(f"Feature '{self.name}' has no 'execute' function.")

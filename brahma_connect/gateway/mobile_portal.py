@@ -227,6 +227,16 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
   </div>
 
   <div class="card">
+    <div class="card-title">Secure Device Pairing</div>
+    <p style="font-size: 12px; color: #94a3b8; line-height: 1.4;">Enter the short-lived six-digit pairing code shown in the Brahma Connect desktop app. Your device secret stays in this browser tab session.</p>
+    <div class="voice-input-row">
+      <input id="pairingCode" class="voice-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit desktop code">
+      <button id="btnPair" class="btn btn-primary" style="width: auto; padding: 10px 16px;" onclick="pairBrowserDevice()">Pair</button>
+    </div>
+    <p id="pairingStatus" style="font-size: 11px; color: #94a3b8;">Not paired</p>
+  </div>
+
+  <div class="card">
     <div class="card-title">Lock Screen & Push Alerts</div>
     <p style="font-size: 12px; color: #94a3b8; line-height: 1.4;">
       Enable browser push notifications to receive real-time alerts whenever Brahma AI comes online or completes a task.
@@ -363,6 +373,46 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
   }}
 
   // 4. WebSocket Gateway Connection
+  const credentialKey = 'brahmaGatewayCredential';
+  let authenticated = false;
+  function sendEnvelope(type, payload) {{
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({{ type, request_id: 'mob-' + Date.now(), timestamp: new Date().toISOString(), payload }}));
+    return true;
+  }}
+
+  function authenticateBrowser() {{
+    try {{
+      const saved = JSON.parse(sessionStorage.getItem(credentialKey) || 'null');
+      if (!saved || !saved.device_id || !saved.device_secret) return false;
+      sendEnvelope('authenticate', {{ device_id: saved.device_id, device_secret: saved.device_secret }});
+      document.getElementById('pairingStatus').innerText = 'Authenticating saved browser session…';
+      return true;
+    }} catch (e) {{
+      sessionStorage.removeItem(credentialKey);
+      return false;
+    }}
+  }}
+
+  function pairBrowserDevice() {{
+    const code = document.getElementById('pairingCode').value.trim();
+    if (!/^\\d{{6}}$/.test(code)) {{
+      alert('Enter the six-digit pairing code shown on the desktop.');
+      return;
+    }}
+    if (!ws || ws.readyState !== WebSocket.OPEN) {{
+      alert('Gateway is not connected yet. Please wait and retry.');
+      return;
+    }}
+    const sent = sendEnvelope('pair_request', {{
+      pairing_code: code,
+      device_name: devName,
+      platform: isIOS ? 'ios' : (isAndroid ? 'android' : 'mobile'),
+      capabilities: ['notifications', 'voice_input', 'remote_control']
+    }});
+    if (sent) document.getElementById('pairingStatus').innerText = 'Pairing request sent…';
+  }}
+
   function connectWebSocket() {{
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${{proto}}//${{location.host}}/ws`;
@@ -370,18 +420,9 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
 
     ws.onopen = () => {{
       log('Connected to Brahma Gateway WebSocket.');
-      document.getElementById('meshStatus').innerText = 'CONNECTED';
-      // Register device
-      ws.send(JSON.stringify({{
-        type: 'hello',
-        request_id: 'mob-' + Date.now(),
-        timestamp: new Date().toISOString(),
-        payload: {{
-          device_name: devName,
-          platform: isIOS ? 'ios' : (isAndroid ? 'android' : 'mobile'),
-          capabilities: ['notifications', 'voice_input', 'remote_control']
-        }}
-      }}));
+      document.getElementById('meshStatus').innerText = 'PAIRING';
+      authenticated = false;
+      if (!authenticateBrowser()) document.getElementById('pairingStatus').innerText = 'Enter the desktop pairing code to connect.';
     }};
 
     ws.onmessage = (event) => {{
@@ -389,6 +430,27 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
         const msg = JSON.parse(event.data);
         const mtype = (msg.type || '').toLowerCase();
         log(`Received event: ${{mtype}}`);
+
+        if (mtype === 'pair_approved') {{
+          const payload = msg.payload || {{}};
+          const device = payload.device || {{}};
+          if (!payload.success || !device.device_id || !payload.device_secret) {{
+            document.getElementById('pairingStatus').innerText = payload.error || 'Pairing failed. Check the code and try again.';
+            return;
+          }}
+          sessionStorage.setItem(credentialKey, JSON.stringify({{ device_id: device.device_id, device_secret: payload.device_secret }}));
+          document.getElementById('pairingCode').value = '';
+          document.getElementById('pairingStatus').innerText = 'Pairing approved. Authenticating…';
+          sendEnvelope('authenticate', {{ device_id: device.device_id, device_secret: payload.device_secret }});
+        }} else if (mtype === 'device_online') {{
+          authenticated = true;
+          document.getElementById('meshStatus').innerText = 'AUTHENTICATED';
+          document.getElementById('pairingStatus').innerText = 'This browser is securely paired for this tab session.';
+        }} else if (mtype === 'error') {{
+          const errorText = msg.payload?.error || 'Gateway rejected the request.';
+          document.getElementById('pairingStatus').innerText = errorText;
+          if (errorText.toLowerCase().includes('authentication failed')) sessionStorage.removeItem(credentialKey);
+        }}
 
         if (mtype === 'notification' || mtype === 'broadcast' || mtype === 'device_online' || mtype === 'alert') {{
           const text = msg.payload?.message || msg.payload?.text || 'Brahma AI Online // Node Linked';
@@ -398,9 +460,15 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
     }};
 
     ws.onclose = () => {{
-      log('WebSocket disconnected. Reconnecting in 3s...');
-      document.getElementById('meshStatus').innerText = 'RECONNECTING';
-      setTimeout(connectWebSocket, 3000);
+      authenticated = false;
+      log('WebSocket disconnected.');
+      document.getElementById('meshStatus').innerText = 'DISCONNECTED';
+      if (sessionStorage.getItem(credentialKey)) {{
+        log('Reconnecting paired browser session in 3s…');
+        setTimeout(connectWebSocket, 3000);
+      }} else {{
+        document.getElementById('pairingStatus').innerText = 'Disconnected. Reconnect and enter a fresh desktop pairing code.';
+      }}
     }};
 
     ws.onerror = (e) => {{
@@ -412,6 +480,7 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
 
   // 5. Remote Action Dispatcher
   function sendAction(actionName) {{
+    if (!authenticated) {{ alert('Pair this browser with the desktop first.'); return; }}
     if (!ws || ws.readyState !== WebSocket.OPEN) {{
       alert('Connecting to desktop... please retry in a second.');
       return;
@@ -427,6 +496,7 @@ def get_mobile_portal_html(host_ip: str = "127.0.0.1", port: int = 8765) -> str:
   }}
 
   function sendVoiceCommand() {{
+    if (!authenticated) {{ alert('Pair this browser with the desktop first.'); return; }}
     const txt = document.getElementById('txtVoice').value.trim();
     if (!txt) return;
     if (!ws || ws.readyState !== WebSocket.OPEN) {{
