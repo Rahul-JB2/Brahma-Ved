@@ -328,6 +328,10 @@ class BrahmaGateway:
         offer = self.pairing_manager.get_offer(offer_token) if offer_token else self.pairing_manager.get_offer_by_code(offer_code)
         if offer is None:
             return {"success": False, "error": "Invalid or expired pairing token."}
+        # Consume the short-lived offer before creating a device so it cannot be replayed.
+        consumed_offer = self.pairing_manager.approve(offer.pairing_token)
+        if consumed_offer is None:
+            return {"success": False, "error": "Pairing offer has already been used or expired."}
 
         device_name = str(payload.get("device_name") or "Unknown Device").strip()
         platform = str(payload.get("platform") or "unknown").strip()
