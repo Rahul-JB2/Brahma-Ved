@@ -24,7 +24,7 @@ The gateway may be explicitly enabled for local development by setting enabled t
 - The local Python command fallback adds the bearer token from `BRAHMA_GATEWAY_ADMIN_TOKEN` when calling `/gateway/execute`. If the variable is unset, it skips that HTTP fallback and uses the in-process service route.
 - The browser mobile portal now accepts the six-digit short-lived pairing code shown by the desktop pairing flow, sends `PAIR_REQUEST`, stores the returned device credential in `sessionStorage`, and authenticates with `AUTHENTICATE` on reconnect within that tab session.
 - Browser remote actions and chat submission are gated in the UI until the WebSocket receives `DEVICE_ONLINE` after authentication. Closing the tab clears the browser's session-scoped credential; the browser must be paired again in a new tab session.
-- Pairing offers are now consumed on first successful pairing, preventing reuse of the same code/token. Pairing still relies on possession of a short-lived code; rate limiting and explicit desktop-side approval are not yet implemented.
+- Pairing offers are now consumed on first successful pairing, preventing reuse of the same code/token. Pairing still relies on possession of a short-lived code. Failed pairing attempts are limited to five per source IP per rolling 60-second window; explicit desktop-side approval is not yet implemented.
 
 This is a baseline authentication boundary, not a complete remote-access security solution. It does not yet provide per-admin roles, token rotation/revocation, CSRF protections for browser clients, request rate limits, WebSocket origin validation, or TLS.
 
@@ -63,6 +63,6 @@ workflow. Do not enable them for untrusted generated code.
 ### Browser pairing notes
 
 - Open the mobile portal from the same gateway and enter the current six-digit pairing code displayed by the trusted desktop pairing UI.
-- Do not share pairing codes. They are short-lived and single-use, but gateway-side attempt rate limiting is still pending.
+- Do not share pairing codes. They are short-lived and single-use, but gateway-side failed attempts are limited to five per source IP per rolling 60-second window.
 - Browser credentials are held in tab-scoped `sessionStorage`; they are not persisted across new tab sessions. This reduces long-term exposure but does not protect against malicious same-origin scripts while the tab is open.
 - The gateway still does not validate WebSocket Origin headers or enforce TLS/WSS itself. Use only on trusted local networks until those protections are implemented.
