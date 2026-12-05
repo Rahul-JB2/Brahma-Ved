@@ -14,10 +14,19 @@ Do not enable network-facing gateway access on an untrusted network. The current
 
 The gateway may be explicitly enabled for local development by setting enabled to true and retaining host as 127.0.0.1. Do not change the host to 0.0.0.0 until authenticated admin routes, TLS/WSS, origin validation, rate limiting, and authorization tests are implemented.
 
+## Gateway authentication — Phase 3
+
+- Every `/gateway/*` REST management endpoint now requires `Authorization: Bearer <token>`.
+- Set `BRAHMA_GATEWAY_ADMIN_TOKEN` in the process environment to a long, random secret. The server fails closed (401) when it is unset. Keep it out of source control and logs.
+- `/health` and the mobile portal remain public; they do not expose the management operations.
+- Legacy WebSocket `HELLO` auto-pairing is disabled. Devices must use a stored device secret (`AUTHENTICATE`) or a short-lived pairing offer token (`PAIR_REQUEST`) before sending device messages.
+
+This is a baseline authentication boundary, not a complete remote-access security solution. It does not yet provide per-admin roles, token rotation/revocation, CSRF protections for browser clients, request rate limits, WebSocket origin validation, or TLS.
+
 ## Remaining required work
 
-- Add authenticated authorization to every gateway REST route, including pairing and command execution.
-- Authenticate WebSocket upgrade and validate message size, origin, and rate limits.
+- Add administrator roles, token rotation/revocation, and rate limiting.
+- Validate WebSocket origins, message sizes, and connection limits.
 - Use TLS/WSS for remote connections and secure certificate lifecycle management.
 - Replace the skill subprocess check with OS-enforced isolation; AST checks and timeouts are not a security sandbox.
 - Move API credentials to OS-backed secret storage.
